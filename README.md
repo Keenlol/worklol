@@ -1,4 +1,4 @@
-# FocusLapse
+# Worklol
 
 A tiny floating timer for artists that only counts the time you're **actually drawing**, and records a timelapse of just those moments.
 
@@ -16,7 +16,7 @@ Windows + macOS. Built with [Tauri 2](https://tauri.app).
 3. Draw. 🟢 = counting, 🟡 = idle, ⚫ = away / paused.
 4. ⚙ → **Export video** stitches the frames into `timelapse.mp4` (needs [ffmpeg](https://ffmpeg.org) installed for now).
 
-Frames are saved to `Pictures/FocusLapse/<session date>/`.
+Frames are saved to `Pictures/Worklol/<session date>/`.
 
 ## Develop
 Prerequisites: [Rust](https://rustup.rs), Node 20+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.

@@ -241,7 +241,7 @@ pub fn run() {
                 .picture_dir()
                 .or_else(|_| app.path().home_dir())
                 .unwrap_or_else(|_| PathBuf::from("."))
-                .join("FocusLapse");
+                .join("Worklol");
             let shared: Shared = Arc::new(Mutex::new(Inner {
                 settings: Settings::default(),
                 target_app: None,

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FocusLapse",
+  "productName": "Worklol",
   "version": "0.1.0",
-  "identifier": "com.focuslapse.app",
+  "identifier": "com.keenlol.worklol",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FocusLapse",
+        "title": "Worklol",
         "width": 280,
         "height": 100,
         "resizable": false,

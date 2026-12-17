@@ -1,4 +1,4 @@
-# FocusLapse: notes for Claude Code
+# Worklol: notes for Claude Code
 
 A small always-on-top floating window for artists that:
 1. **Counts only real working time**: the timer runs only while the chosen drawing app is focused AND the user has given input (mouse/keyboard/pen) within the idle threshold.
@@ -42,7 +42,7 @@ src-tauri/capabilities/default.json   permissions the UI uses
 - Only `active` adds time. When recording, `since_last_frame` also only grows while `active`, so the timelapse naturally skips breaks and doom-scrolling.
 - Capture runs on its own thread (`capturing` flag prevents overlap). It captures the **largest window of the focused pid** (drawing apps have floating palettes; the canvas window is the biggest).
 - Frame size is locked on the first frame of a session (fit within `max_frame_edge`, even dims). Later frames are letterboxed onto that canvas, so a window resize doesn't break ffmpeg.
-- Frames: `~/Pictures/FocusLapse/<YYYY-mm-dd_HH-MM-SS>/frame_000001.jpg`. Export writes `timelapse.mp4` in the same folder.
+- Frames: `~/Pictures/Worklol/<YYYY-mm-dd_HH-MM-SS>/frame_000001.jpg`. Export writes `timelapse.mp4` in the same folder.
 - The backend pushes a `status` event every tick; the UI is a pure render of it.
 
 ## Platform notes / gotchas
