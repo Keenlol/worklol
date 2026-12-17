@@ -1,0 +1,71 @@
+# FocusLapse: notes for Claude Code
+
+A small always-on-top floating window for artists that:
+1. **Counts only real working time**: the timer runs only while the chosen drawing app is focused AND the user has given input (mouse/keyboard/pen) within the idle threshold.
+2. **Records a timelapse of only that time**: grabs a still of the drawing app's window every N seconds of *active* time, then stitches the stills into an MP4.
+
+Targets: **Windows and macOS** (the owner draws on both). Linux compiles and tests run there, but it isn't a target.
+
+## Stack
+- Tauri 2 (Rust backend, webview UI)
+- Frontend: Vite + vanilla TypeScript (no framework on purpose, the UI is tiny)
+- Rust crates: `active-win-pos-rs` (focused window), `user-idle` (seconds since last input), `xcap` (window capture; `wgc` feature on Windows), `image` (JPEG), `chrono`
+- macOS only: `objc2-app-kit` to let the window float over full-screen apps
+- Export uses `ffmpeg` from PATH (v0)
+
+## Commands
+```bash
+npm install
+npm run tauri dev       # run the app
+npm run tauri build     # release bundle
+cd src-tauri && cargo test   # unit tests (tracker + frame geometry)
+```
+
+## Layout
+```
+src/                 UI (index.html is at repo root)
+  main.ts            renders `status` events, calls commands
+  styles.css
+src-tauri/src/
+  lib.rs             app state, 1s tracker loop thread, #[tauri::command]s
+  tracker.rs         PURE logic: classify() -> Activity. Unit-tested. Keep OS calls out.
+  capture.rs         list apps, find the target window, capture + letterbox + save JPEG
+  export.rs          ffmpeg stitching
+  platform.rs        per-OS window tweaks (macOS FullScreenAuxiliary)
+src-tauri/tauri.conf.json   window: 280x100, no decorations, alwaysOnTop, visibleOnAllWorkspaces
+src-tauri/capabilities/default.json   permissions the UI uses
+```
+
+## How it works
+- `spawn_tracker` (lib.rs) ticks every 1s: gets the focused window's pid, maps it to an app name via xcap (so names match the app picker list), reads idle seconds, then `tracker::classify`.
+- Activity states: `stopped`, `no_target`, `active`, `idle`, `other_app`, `overlay` (the user is clicking our own window, which counts as neutral, not "away").
+- Only `active` adds time. When recording, `since_last_frame` also only grows while `active`, so the timelapse naturally skips breaks and doom-scrolling.
+- Capture runs on its own thread (`capturing` flag prevents overlap). It captures the **largest window of the focused pid** (drawing apps have floating palettes; the canvas window is the biggest).
+- Frame size is locked on the first frame of a session (fit within `max_frame_edge`, even dims). Later frames are letterboxed onto that canvas, so a window resize doesn't break ffmpeg.
+- Frames: `~/Pictures/FocusLapse/<YYYY-mm-dd_HH-MM-SS>/frame_000001.jpg`. Export writes `timelapse.mp4` in the same folder.
+- The backend pushes a `status` event every tick; the UI is a pure render of it.
+
+## Platform notes / gotchas
+- **macOS Screen Recording permission** is required for capture (and for window titles). On first capture macOS prompts. Until granted, frames come back blank or capture errors show in the UI. Consider detecting this and showing a "grant permission" hint.
+- **macOS full-screen Spaces**: `alwaysOnTop` + `visibleOnAllWorkspaces` only sets CanJoinAllSpaces. `platform.rs` adds `FullScreenAuxiliary` so it shows over full-screen apps. **Not yet tested on a real Mac.**
+- **Windows GPU canvases**: the `wgc` xcap feature (Windows Graphics Capture) is enabled because GDI capture often returns black for GPU-rendered canvases. **Not yet tested on real Windows.**
+- App names differ across OS APIs; `tracker::app_matches` is case-insensitive and ignores `.exe`.
+- Thinking time with no input counts as idle after `idleThresholdSecs` (default 90). This is intentional and configurable.
+
+## Status
+The code was written and unit-tested on Linux. It has **not been run on Windows or macOS yet.** First job: run `npm run tauri dev` on each OS and fix whatever breaks.
+
+## Roadmap (rough priority)
+1. Run on Windows + macOS, fix platform issues; add a Screen Recording permission hint on macOS.
+2. Persist settings + chosen app (JSON in app config dir, or `tauri-plugin-store`).
+3. Session history: total active time per day/app, saved to disk.
+4. Bundle ffmpeg as a Tauri sidecar so users don't need it installed; or encode in-process.
+5. Transparent rounded window (needs `macOSPrivateApi` on macOS).
+6. Exclude our overlay from screen capture just in case (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows, `NSWindow.sharingType = .none` on macOS).
+7. Global hotkey to start/pause; tray icon.
+8. Option to track multiple apps (e.g. Clip Studio + a reference viewer).
+
+## Conventions
+- Keep `tracker.rs` pure and covered by tests; add a test for every new rule.
+- Backend owns all state; the UI never computes time itself.
+- Keep the idle loop cheap: it runs every second, all day.

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FocusLapse</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <main id="app" data-activity="stopped">
+      <header data-tauri-drag-region>
+        <span class="dot" data-tauri-drag-region></span>
+        <span id="label" class="label" data-tauri-drag-region>Pick an app</span>
+        <button id="btn-settings" class="icon" title="Settings">⚙</button>
+        <button id="btn-close" class="icon" title="Quit">✕</button>
+      </header>
+
+      <section class="main" data-tauri-drag-region>
+        <div id="timer" class="timer" data-tauri-drag-region>00:00:00</div>
+        <div class="controls">
+          <button id="btn-run" class="round" title="Start / pause">▶</button>
+          <button id="btn-rec" class="round rec" title="Record timelapse">●</button>
+        </div>
+      </section>
+      <div id="frames" class="frames" data-tauri-drag-region></div>
+
+      <section id="settings" class="settings" hidden>
+        <label>App to track
+          <span class="row">
+            <select id="sel-app"><option value="">— choose —</option></select>
+            <button id="btn-refresh" class="icon" title="Refresh app list">↻</button>
+          </span>
+        </label>
+        <label>Idle after (seconds)
+          <input id="in-idle" type="number" min="5" step="5" />
+        </label>
+        <label>Frame every (seconds of active time)
+          <input id="in-interval" type="number" min="1" step="1" />
+        </label>
+        <div class="row buttons">
+          <button id="btn-export">Export video</button>
+          <button id="btn-folder">Open folder</button>
+          <button id="btn-new">New session</button>
+        </div>
+        <p id="msg" class="msg"></p>
+      </section>
+    </main>
+  </body>
+</html>
