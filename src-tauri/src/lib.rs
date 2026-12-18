@@ -2,6 +2,7 @@ mod capture;
 mod export;
 mod pacing;
 mod platform;
+mod prefs;
 mod tracker;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// Cap per-tick time so waking from sleep doesn't add a huge jump.
 const MAX_TICK_SECS: f64 = 2.0;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// No input for this long (while the target app is focused) = idle.
     pub idle_threshold_secs: u64,
@@ -33,6 +34,17 @@ pub struct Settings {
 impl Settings {
     fn frame_interval_secs(&self) -> f64 {
         pacing::frame_interval_secs(self.video_fps, self.speed)
+    }
+
+    /// Force every value into its allowed range (input from the UI or the settings file).
+    fn sanitized(self) -> Self {
+        let video_fps = pacing::clamp_fps(self.video_fps);
+        Self {
+            idle_threshold_secs: self.idle_threshold_secs.max(5),
+            max_frame_edge: self.max_frame_edge.clamp(320, 7680),
+            video_fps,
+            speed: pacing::clamp_speed(self.speed, video_fps),
+        }
     }
 }
 
@@ -62,6 +74,8 @@ struct Inner {
     activity: Activity,
     session: Session,
     sessions_root: PathBuf,
+    /// Where the chosen app + settings are remembered between launches.
+    prefs_path: Option<PathBuf>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -104,6 +118,11 @@ impl Inner {
             video_secs_per_hour: pacing::video_secs_per_hour(self.settings.speed),
             min_speed: pacing::min_speed(self.settings.video_fps),
         }
+    }
+
+    fn save_prefs(&self) -> Result<(), String> {
+        let Some(path) = &self.prefs_path else { return Ok(()) };
+        prefs::save(path, &prefs::Prefs { target_app: self.target_app.clone(), settings: self.settings.clone() })
     }
 
     fn ensure_session_dir(&mut self) -> PathBuf {
@@ -194,24 +213,22 @@ fn get_status(state: State<AppState>) -> Status {
     state.0.lock().unwrap().status()
 }
 
+/// An error here means the change applies now but couldn't be saved for next launch.
 #[tauri::command]
-fn set_target_app(state: State<AppState>, app: Option<String>) -> Status {
+fn set_target_app(state: State<AppState>, app: Option<String>) -> Result<Status, String> {
     let mut g = state.0.lock().unwrap();
     g.target_app = app.filter(|a| !a.is_empty());
-    g.status()
+    g.save_prefs()?;
+    Ok(g.status())
 }
 
+/// An error here means the change applies now but couldn't be saved for next launch.
 #[tauri::command]
-fn update_settings(state: State<AppState>, settings: Settings) -> Status {
+fn update_settings(state: State<AppState>, settings: Settings) -> Result<Status, String> {
     let mut g = state.0.lock().unwrap();
-    let video_fps = pacing::clamp_fps(settings.video_fps);
-    g.settings = Settings {
-        idle_threshold_secs: settings.idle_threshold_secs.max(5),
-        max_frame_edge: settings.max_frame_edge.clamp(320, 7680),
-        video_fps,
-        speed: pacing::clamp_speed(settings.speed, video_fps),
-    };
-    g.status()
+    g.settings = settings.sanitized();
+    g.save_prefs()?;
+    Ok(g.status())
 }
 
 /// Start or pause the timer.
@@ -261,12 +278,15 @@ pub fn run() {
                 .or_else(|_| app.path().home_dir())
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("Worklol");
+            let prefs_path = app.path().app_config_dir().ok().map(|d| d.join("settings.json"));
+            let prefs = prefs_path.as_deref().map(prefs::load).unwrap_or_default();
             let shared: Shared = Arc::new(Mutex::new(Inner {
-                settings: Settings::default(),
-                target_app: None,
+                settings: prefs.settings,
+                target_app: prefs.target_app,
                 activity: Activity::Stopped,
                 session: Session::default(),
                 sessions_root: root,
+                prefs_path,
             }));
             app.manage(AppState(shared.clone()));
             if let Some(window) = app.get_webview_window("main") {

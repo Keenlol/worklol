@@ -122,7 +122,13 @@ async function saveSettings() {
     videoFps: Number(selFps.value) || status.settings.videoFps,
     speed,
   };
-  const next = await invoke<Status>("update_settings", { settings });
+  let next: Status;
+  try {
+    next = await invoke<Status>("update_settings", { settings });
+  } catch (e) {
+    say(String(e)); // applied, but not saved for next launch
+    return;
+  }
   render(next);
   // The backend raises speed if it would need more than one frame per second.
   if (next.settings.speed > speed + 0.001) {
@@ -147,7 +153,13 @@ $("btn-settings").onclick = async () => {
   if (open) refreshApps();
 };
 $("btn-refresh").onclick = refreshApps;
-selApp.onchange = async () => render(await invoke<Status>("set_target_app", { app: selApp.value || null }));
+selApp.onchange = async () => {
+  try {
+    render(await invoke<Status>("set_target_app", { app: selApp.value || null }));
+  } catch (e) {
+    say(String(e)); // applied, but not saved for next launch
+  }
+};
 inIdle.onchange = saveSettings;
 selFps.onchange = saveSettings;
 inSpeed.onchange = saveSettings;

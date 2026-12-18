@@ -30,6 +30,7 @@ src-tauri/src/
   lib.rs             app state, 1s tracker loop thread, #[tauri::command]s
   tracker.rs         PURE logic: classify() -> Activity. Unit-tested. Keep OS calls out.
   pacing.rs          PURE logic: video fps + speed -> capture interval, ffmpeg rate. Unit-tested.
+  prefs.rs           load/save chosen app + settings as JSON. Unit-tested.
   capture.rs         list apps, find the target window, capture + letterbox + save JPEG
   export.rs          ffmpeg stitching
   platform.rs        per-OS window tweaks (macOS FullScreenAuxiliary)
@@ -46,6 +47,7 @@ src-tauri/capabilities/default.json   permissions the UI uses
 - Frame size is locked on the first frame of a session (fit within `max_frame_edge`, even dims). Later frames are letterboxed onto that canvas, so a window resize doesn't break ffmpeg.
 - Frames: `~/Pictures/Worklol/<YYYY-mm-dd_HH-MM-SS>/frame_000001.jpg`. Export writes `timelapse.mp4` in the same folder.
 - The backend pushes a `status` event every tick; the UI is a pure render of it.
+- The chosen app and `Settings` are saved to `settings.json` in the app config dir (Windows: `%APPDATA%\com.keenlol.worklol\`) on every change and loaded at startup (`prefs.rs`). Missing/corrupt files fall back to defaults; `Settings::sanitized` clamps values from both the file and the UI. The timer and recording state are not saved.
 
 ## Platform notes / gotchas
 - **macOS Screen Recording permission** is required for capture (and for window titles). On first capture macOS prompts. Until granted, frames come back blank or capture errors show in the UI. Consider detecting this and showing a "grant permission" hint.
@@ -59,13 +61,12 @@ The code was written and unit-tested on Linux. It has **not been run on Windows 
 
 ## Roadmap (rough priority)
 1. Run on Windows + macOS, fix platform issues; add a Screen Recording permission hint on macOS.
-2. Persist settings + chosen app (JSON in app config dir, or `tauri-plugin-store`).
-3. Session history: total active time per day/app, saved to disk.
-4. Bundle ffmpeg as a Tauri sidecar so users don't need it installed; or encode in-process.
-5. Transparent rounded window (needs `macOSPrivateApi` on macOS).
-6. Exclude our overlay from screen capture just in case (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows, `NSWindow.sharingType = .none` on macOS).
-7. Global hotkey to start/pause; tray icon.
-8. Option to track multiple apps (e.g. Clip Studio + a reference viewer).
+2. Session history: total active time per day/app, saved to disk.
+3. Bundle ffmpeg as a Tauri sidecar so users don't need it installed; or encode in-process.
+4. Transparent rounded window (needs `macOSPrivateApi` on macOS).
+5. Exclude our overlay from screen capture just in case (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on Windows, `NSWindow.sharingType = .none` on macOS).
+6. Global hotkey to start/pause; tray icon.
+7. Option to track multiple apps (e.g. Clip Studio + a reference viewer).
 
 ## Conventions
 - Keep `tracker.rs` pure and covered by tests; add a test for every new rule.
