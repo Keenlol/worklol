@@ -53,4 +53,6 @@ button.rec.on { color: var(--rec); background: #3a1d22; animation: pulse 1.6s in
 .buttons { flex-wrap: wrap; }
 .buttons button { font-size: 12px; padding: 5px 8px; }
 select, input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid #33333d; border-radius: 6px; padding: 5px 6px; width: 100%; }
+.pair label { flex: 1; min-width: 0; }
+.hint { margin: -4px 0 0; color: var(--muted); font-size: 11px; }
 .msg { margin: 0; color: var(--muted); font-size: 11px; min-height: 14px; white-space: pre-wrap; }

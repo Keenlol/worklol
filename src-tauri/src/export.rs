@@ -6,11 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub fn ffmpeg_args(dir: &Path, fps: u32, out: &Path) -> Vec<String> {
+pub fn ffmpeg_args(dir: &Path, fps: f64, out: &Path) -> Vec<String> {
     vec![
         "-y".into(),
         "-framerate".into(),
-        fps.to_string(),
+        crate::pacing::ffmpeg_rate(fps),
         "-i".into(),
         dir.join("frame_%06d.jpg").to_string_lossy().into_owned(),
         "-c:v".into(),
@@ -25,7 +25,7 @@ pub fn ffmpeg_args(dir: &Path, fps: u32, out: &Path) -> Vec<String> {
     ]
 }
 
-pub fn export_mp4(dir: &Path, fps: u32) -> Result<PathBuf, String> {
+pub fn export_mp4(dir: &Path, fps: f64) -> Result<PathBuf, String> {
     let has_frames = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .flatten()

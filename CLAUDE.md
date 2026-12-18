@@ -18,7 +18,7 @@ Targets: **Windows and macOS** (the owner draws on both). Linux compiles and tes
 npm install
 npm run tauri dev       # run the app
 npm run tauri build     # release bundle
-cd src-tauri && cargo test   # unit tests (tracker + frame geometry)
+cd src-tauri && cargo test   # unit tests (tracker, pacing, frame geometry)
 ```
 
 ## Layout
@@ -29,6 +29,7 @@ src/                 UI (index.html is at repo root)
 src-tauri/src/
   lib.rs             app state, 1s tracker loop thread, #[tauri::command]s
   tracker.rs         PURE logic: classify() -> Activity. Unit-tested. Keep OS calls out.
+  pacing.rs          PURE logic: video fps + speed -> capture interval, ffmpeg rate. Unit-tested.
   capture.rs         list apps, find the target window, capture + letterbox + save JPEG
   export.rs          ffmpeg stitching
   platform.rs        per-OS window tweaks (macOS FullScreenAuxiliary)
@@ -40,6 +41,7 @@ src-tauri/capabilities/default.json   permissions the UI uses
 - `spawn_tracker` (lib.rs) ticks every 1s: gets the focused window's pid, maps it to an app name via xcap (so names match the app picker list), reads idle seconds, then `tracker::classify`.
 - Activity states: `stopped`, `no_target`, `active`, `idle`, `other_app`, `overlay` (the user is clicking our own window, which counts as neutral, not "away").
 - Only `active` adds time. When recording, `since_last_frame` also only grows while `active`, so the timelapse naturally skips breaks and doom-scrolling.
+- The user picks **video fps** and **speed** (×N); the capture interval is derived: `speed / fps` seconds of active time per frame (`pacing.rs`). Speed is clamped to >= fps because the tracker ticks once a second (max 1 frame/s). `take_frame` carries the remainder so fractional intervals (e.g. 2.5 s) stay accurate on average. NTSC fps (23.976, 29.97) go to ffmpeg as exact fractions (`24000/1001`).
 - Capture runs on its own thread (`capturing` flag prevents overlap). It captures the **largest window of the focused pid** (drawing apps have floating palettes; the canvas window is the biggest).
 - Frame size is locked on the first frame of a session (fit within `max_frame_edge`, even dims). Later frames are letterboxed onto that canvas, so a window resize doesn't break ffmpeg.
 - Frames: `~/Pictures/Worklol/<YYYY-mm-dd_HH-MM-SS>/frame_000001.jpg`. Export writes `timelapse.mp4` in the same folder.

@@ -8,9 +8,9 @@ type Activity = "stopped" | "no_target" | "active" | "idle" | "other_app" | "ove
 
 interface Settings {
   idleThresholdSecs: number;
-  frameIntervalSecs: number;
   maxFrameEdge: number;
-  exportFps: number;
+  videoFps: number;
+  speed: number;
 }
 
 interface Status {
@@ -23,10 +23,14 @@ interface Status {
   sessionDir: string | null;
   lastError: string | null;
   settings: Settings;
+  // Derived by the backend from videoFps + speed.
+  frameIntervalSecs: number;
+  videoSecsPerHour: number;
+  minSpeed: number;
 }
 
 const COMPACT = new LogicalSize(280, 100);
-const EXPANDED = new LogicalSize(280, 350);
+const EXPANDED = new LogicalSize(280, 395);
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const app = $("app");
@@ -38,7 +42,9 @@ const btnRec = $<HTMLButtonElement>("btn-rec");
 const settingsEl = $("settings");
 const selApp = $<HTMLSelectElement>("sel-app");
 const inIdle = $<HTMLInputElement>("in-idle");
-const inInterval = $<HTMLInputElement>("in-interval");
+const selFps = $<HTMLSelectElement>("sel-fps");
+const inSpeed = $<HTMLInputElement>("in-speed");
+const pacing = $("pacing");
 const msg = $("msg");
 
 let status: Status | null = null;
@@ -59,6 +65,18 @@ function fmt(total: number): string {
   return [h, m, s].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+/// Up to 2 decimals, trailing zeros dropped: 3, 12.51, 23.98.
+const num = (n: number) => String(Math.round(n * 100) / 100);
+
+/// 40 -> "40 s", 150 -> "2 min 30 s".
+function dur(secs: number): string {
+  const total = Math.round(secs);
+  if (total < 60) return `${num(secs)} s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return s ? `${m} min ${s} s` : `${m} min`;
+}
+
 function render(s: Status) {
   status = s;
   app.dataset.activity = s.activity;
@@ -69,7 +87,14 @@ function render(s: Status) {
   btnRec.classList.toggle("on", s.recording);
   frames.textContent = s.recording || s.frames > 0 ? `${s.frames} frames${s.lastError ? " · ⚠ " + s.lastError : ""}` : "";
   if (document.activeElement !== inIdle) inIdle.value = String(s.settings.idleThresholdSecs);
-  if (document.activeElement !== inInterval) inInterval.value = String(s.settings.frameIntervalSecs);
+  if (document.activeElement !== selFps) {
+    const match = [...selFps.options].find((o) => Math.abs(Number(o.value) - s.settings.videoFps) < 0.001);
+    if (!match) selFps.add(new Option(num(s.settings.videoFps), String(s.settings.videoFps)));
+    selFps.value = match ? match.value : String(s.settings.videoFps);
+  }
+  if (document.activeElement !== inSpeed) inSpeed.value = num(s.settings.speed);
+  inSpeed.min = String(Math.ceil(s.minSpeed));
+  pacing.textContent = `1 frame every ${num(s.frameIntervalSecs)} s · 1 h drawing → ${dur(s.videoSecsPerHour)} video`;
   if (s.targetApp && selApp.value !== s.targetApp) ensureOption(s.targetApp, true);
 }
 
@@ -90,12 +115,21 @@ async function refreshApps() {
 
 async function saveSettings() {
   if (!status) return;
+  const speed = Number(inSpeed.value) || status.settings.speed;
   const settings: Settings = {
     ...status.settings,
     idleThresholdSecs: Number(inIdle.value) || status.settings.idleThresholdSecs,
-    frameIntervalSecs: Number(inInterval.value) || status.settings.frameIntervalSecs,
+    videoFps: Number(selFps.value) || status.settings.videoFps,
+    speed,
   };
-  render(await invoke<Status>("update_settings", { settings }));
+  const next = await invoke<Status>("update_settings", { settings });
+  render(next);
+  // The backend raises speed if it would need more than one frame per second.
+  if (next.settings.speed > speed + 0.001) {
+    say(`Slowest at ${next.settings.videoFps} fps is ×${num(next.minSpeed)} (max 1 frame per second).`);
+  } else if (msg.textContent?.startsWith("Slowest")) {
+    say("");
+  }
 }
 
 function say(text: string) {
@@ -115,7 +149,8 @@ $("btn-settings").onclick = async () => {
 $("btn-refresh").onclick = refreshApps;
 selApp.onchange = async () => render(await invoke<Status>("set_target_app", { app: selApp.value || null }));
 inIdle.onchange = saveSettings;
-inInterval.onchange = saveSettings;
+selFps.onchange = saveSettings;
+inSpeed.onchange = saveSettings;
 
 $("btn-new").onclick = async () => {
   render(await invoke<Status>("new_session"));

@@ -1,5 +1,6 @@
 mod capture;
 mod export;
+mod pacing;
 mod platform;
 mod tracker;
 
@@ -20,17 +21,25 @@ const MAX_TICK_SECS: f64 = 2.0;
 pub struct Settings {
     /// No input for this long (while the target app is focused) = idle.
     pub idle_threshold_secs: u64,
-    /// Seconds of *active* time between timelapse frames.
-    pub frame_interval_secs: u64,
     /// Longest edge of saved frames, in pixels.
     pub max_frame_edge: u32,
-    /// Playback frame rate of the exported timelapse.
-    pub export_fps: u32,
+    /// Playback frame rate of the exported timelapse (e.g. 23.976, 30).
+    pub video_fps: f64,
+    /// How many times faster than active drawing time the video plays.
+    /// The capture interval is derived from this and `video_fps` (see pacing.rs).
+    pub speed: f64,
+}
+
+impl Settings {
+    fn frame_interval_secs(&self) -> f64 {
+        pacing::frame_interval_secs(self.video_fps, self.speed)
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { idle_threshold_secs: 90, frame_interval_secs: 3, max_frame_edge: 1920, export_fps: 30 }
+        // 30 fps at 90x = one frame every 3 s of drawing; 1 h of drawing = 40 s of video.
+        Self { idle_threshold_secs: 90, max_frame_edge: 1920, video_fps: 30.0, speed: 90.0 }
     }
 }
 
@@ -70,6 +79,12 @@ struct Status {
     session_dir: Option<String>,
     last_error: Option<String>,
     settings: Settings,
+    /// Derived from fps + speed, for display.
+    frame_interval_secs: f64,
+    /// Seconds of video one hour of drawing makes, for display.
+    video_secs_per_hour: f64,
+    /// Slowest speed allowed at the current fps.
+    min_speed: f64,
 }
 
 impl Inner {
@@ -85,6 +100,9 @@ impl Inner {
             session_dir: s.dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
             last_error: s.last_error.clone(),
             settings: self.settings.clone(),
+            frame_interval_secs: self.settings.frame_interval_secs(),
+            video_secs_per_hour: pacing::video_secs_per_hour(self.settings.speed),
+            min_speed: pacing::min_speed(self.settings.video_fps),
         }
     }
 
@@ -130,9 +148,9 @@ fn spawn_tracker(app: AppHandle, state: Shared) {
                 g.session.active_secs += dt;
                 if g.session.recording {
                     g.session.since_last_frame += dt;
-                    let due = g.session.since_last_frame >= g.settings.frame_interval_secs as f64;
-                    if let (true, false, Some(pid)) = (due, g.session.capturing, pid) {
-                        g.session.since_last_frame = 0.0;
+                    let due = pacing::take_frame(g.session.since_last_frame, g.settings.frame_interval_secs());
+                    if let (Some(rest), false, Some(pid)) = (due, g.session.capturing, pid) {
+                        g.session.since_last_frame = rest;
                         g.session.capturing = true;
                         let dir = g.ensure_session_dir();
                         let index = g.session.frames + 1;
@@ -186,11 +204,12 @@ fn set_target_app(state: State<AppState>, app: Option<String>) -> Status {
 #[tauri::command]
 fn update_settings(state: State<AppState>, settings: Settings) -> Status {
     let mut g = state.0.lock().unwrap();
+    let video_fps = pacing::clamp_fps(settings.video_fps);
     g.settings = Settings {
         idle_threshold_secs: settings.idle_threshold_secs.max(5),
-        frame_interval_secs: settings.frame_interval_secs.max(1),
         max_frame_edge: settings.max_frame_edge.clamp(320, 7680),
-        export_fps: settings.export_fps.clamp(1, 120),
+        video_fps,
+        speed: pacing::clamp_speed(settings.speed, video_fps),
     };
     g.status()
 }
@@ -223,7 +242,7 @@ fn new_session(state: State<AppState>) -> Status {
 async fn export_timelapse(state: State<'_, AppState>) -> Result<String, String> {
     let (dir, fps) = {
         let g = state.0.lock().unwrap();
-        (g.session.dir.clone().ok_or("No frames recorded in this session yet.")?, g.settings.export_fps)
+        (g.session.dir.clone().ok_or("No frames recorded in this session yet.")?, g.settings.video_fps)
     };
     tauri::async_runtime::spawn_blocking(move || export::export_mp4(&dir, fps))
         .await

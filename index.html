@@ -35,9 +35,29 @@
         <label>Idle after (seconds)
           <input id="in-idle" type="number" min="5" step="5" />
         </label>
-        <label>Frame every (seconds of active time)
-          <input id="in-interval" type="number" min="1" step="1" />
-        </label>
+        <div class="row pair">
+          <label>Video fps
+            <select id="sel-fps">
+              <option value="23.976">23.976</option>
+              <option value="24">24</option>
+              <option value="25">25</option>
+              <option value="29.97">29.97</option>
+              <option value="30">30</option>
+              <option value="60">60</option>
+            </select>
+          </label>
+          <label>Speed (×)
+            <input id="in-speed" type="number" step="any" list="speed-presets" />
+            <datalist id="speed-presets">
+              <option value="60"></option>
+              <option value="120"></option>
+              <option value="300"></option>
+              <option value="600"></option>
+              <option value="1200"></option>
+            </datalist>
+          </label>
+        </div>
+        <p id="pacing" class="hint"></p>
         <div class="row buttons">
           <button id="btn-export">Export video</button>
           <button id="btn-folder">Open folder</button>

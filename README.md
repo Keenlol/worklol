@@ -13,6 +13,7 @@ Windows + macOS. Built with [Tauri 2](https://tauri.app).
 ## Use it
 1. Click ⚙ and pick the app you draw in.
 2. Press ▶ to start the session. Press ● to also record a timelapse.
+   In ⚙, set the **video fps** and **speed** first (e.g. 23.976 fps at ×120 turns 1 hour of drawing into 30 seconds). Worklol works out how often to grab a frame.
 3. Draw. 🟢 = counting, 🟡 = idle, ⚫ = away / paused.
 4. ⚙ → **Export video** stitches the frames into `timelapse.mp4` (needs [ffmpeg](https://ffmpeg.org) installed for now).
 
