@@ -14,10 +14,12 @@ Windows + macOS. Built with [Tauri 2](https://tauri.app).
 1. Click ⚙ and pick the app you draw in.
 2. Press ▶ to start the session. Press ● to also record a timelapse.
    In ⚙, set the **video fps** and **speed** first (e.g. 23.976 fps at ×120 turns 1 hour of drawing into 30 seconds). Worklol works out how often to grab a frame.
-3. Draw. 🟢 = counting, 🟡 = idle, ⚫ = away / paused.
-4. ⚙ → **Export video** stitches the frames into `timelapse.mp4` (needs [ffmpeg](https://ffmpeg.org) installed for now).
+3. Draw. The dot shows 🟢 counting, 🟡 idle, ⚫ away or paused.
+4. ⚙ → **Export video** puts the images into `timelapse.mp4` and then deletes them (needs [ffmpeg](https://ffmpeg.org) installed for now).
 
-Frames are saved to `Pictures/Worklol/<session date>/`.
+Your session is saved as you go and reopens, paused, the next time you start Worklol. Click the clock icon for your **history**, where you can continue any past session. Exporting a continued session adds to its existing video.
+
+Images and videos are in `Pictures/Worklol/<session date>/`.
 
 ## Develop
 Prerequisites: [Rust](https://rustup.rs), Node 20+, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.

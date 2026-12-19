@@ -29,6 +29,7 @@ user-idle = "0.6"
 # Encoding timelapse frames
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 chrono = "0.4"
+tauri-plugin-single-instance = "2"
 
 # Window capture. On Windows we enable Windows Graphics Capture (WGC), which can
 # capture GPU-accelerated canvases (Clip Studio, Photoshop, Krita) that the older

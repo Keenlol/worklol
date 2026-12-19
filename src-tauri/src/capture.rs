@@ -76,8 +76,27 @@ fn fit_to_canvas(img: RgbaImage, (w, h): (u32, u32)) -> RgbImage {
     canvas
 }
 
+/// The exported video, next to the images in the session's folder.
+pub const VIDEO_NAME: &str = "timelapse.mp4";
+
 pub fn frame_path(dir: &Path, index: u32) -> PathBuf {
     dir.join(format!("frame_{index:06}.jpg"))
+}
+
+/// Our images in `dir` as (index, path), in order. Other files are ignored.
+pub fn frame_files(dir: &Path) -> Vec<(u32, PathBuf)> {
+    let mut files: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let index = name.strip_prefix("frame_")?.strip_suffix(".jpg")?.parse().ok()?;
+            Some((index, e.path()))
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 /// Capture the focused app's main window and save it as frame `index`.
@@ -95,9 +114,11 @@ pub fn capture_frame(
     let size = frame_size.unwrap_or_else(|| frame_size_for(img.width(), img.height(), max_edge));
     let frame = fit_to_canvas(img, size);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    frame
-        .save_with_format(frame_path(dir, index), ImageFormat::Jpeg)
-        .map_err(|e| e.to_string())?;
+    // Write then rename, so a crash can't leave half an image behind.
+    let path = frame_path(dir, index);
+    let tmp = path.with_extension("tmp");
+    frame.save_with_format(&tmp, ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(size)
 }
 

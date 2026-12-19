@@ -12,6 +12,7 @@
       <header data-tauri-drag-region>
         <span class="dot" data-tauri-drag-region></span>
         <span id="label" class="label" data-tauri-drag-region>Pick an app</span>
+        <button id="btn-history" class="icon" title="History"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/></svg></button>
         <button id="btn-settings" class="icon" title="Settings">⚙</button>
         <button id="btn-close" class="icon" title="Quit">✕</button>
       </header>
@@ -64,6 +65,11 @@
           <button id="btn-new">New session</button>
         </div>
         <p id="msg" class="msg"></p>
+      </section>
+
+      <section id="history" class="history" hidden>
+        <ul id="session-list" class="sessions"></ul>
+        <p id="history-msg" class="msg"></p>
       </section>
     </main>
   </body>

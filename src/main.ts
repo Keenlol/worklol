@@ -29,6 +29,17 @@ interface Status {
   minSpeed: number;
 }
 
+interface SessionSummary {
+  id: string;
+  lastActive: number;
+  targetApp: string | null;
+  activeSecs: number;
+  frames: number;
+  dir: string | null;
+  hasVideo: boolean;
+  current: boolean;
+}
+
 const COMPACT = new LogicalSize(280, 100);
 const EXPANDED = new LogicalSize(280, 395);
 
@@ -39,24 +50,19 @@ const label = $("label");
 const frames = $("frames");
 const btnRun = $<HTMLButtonElement>("btn-run");
 const btnRec = $<HTMLButtonElement>("btn-rec");
+const btnExport = $<HTMLButtonElement>("btn-export");
 const settingsEl = $("settings");
+const historyEl = $("history");
+const sessionList = $("session-list");
 const selApp = $<HTMLSelectElement>("sel-app");
 const inIdle = $<HTMLInputElement>("in-idle");
 const selFps = $<HTMLSelectElement>("sel-fps");
 const inSpeed = $<HTMLInputElement>("in-speed");
 const pacing = $("pacing");
 const msg = $("msg");
+const historyMsg = $("history-msg");
 
 let status: Status | null = null;
-
-const LABELS: Record<Activity, string> = {
-  stopped: "Paused",
-  no_target: "Pick an app in ⚙",
-  active: "Drawing",
-  idle: "Idle",
-  other_app: "Away",
-  overlay: "…",
-};
 
 function fmt(total: number): string {
   const h = Math.floor(total / 3600);
@@ -68,6 +74,8 @@ function fmt(total: number): string {
 /// Up to 2 decimals, trailing zeros dropped: 3, 12.51, 23.98.
 const num = (n: number) => String(Math.round(n * 100) / 100);
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 /// 40 -> "40 s", 150 -> "2 min 30 s".
 function dur(secs: number): string {
   const total = Math.round(secs);
@@ -77,15 +85,18 @@ function dur(secs: number): string {
   return s ? `${m} min ${s} s` : `${m} min`;
 }
 
+const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
 function render(s: Status) {
   status = s;
   app.dataset.activity = s.activity;
   timer.textContent = fmt(s.activeSecs);
-  const state = LABELS[s.activity];
-  label.textContent = s.targetApp && s.activity !== "no_target" ? `${state} · ${s.targetApp}` : state;
+  label.textContent = s.targetApp ?? "Pick an app in ⚙";
   btnRun.textContent = s.running ? "❚❚" : "▶";
   btnRec.classList.toggle("on", s.recording);
-  frames.textContent = s.recording || s.frames > 0 ? `${s.frames} frames${s.lastError ? " · ⚠ " + s.lastError : ""}` : "";
+  const info = s.recording || s.frames > 0 ? [plural(s.frames, "frame")] : [];
+  if (s.lastError) info.push("⚠ " + s.lastError);
+  frames.textContent = info.join(" · ");
   if (document.activeElement !== inIdle) inIdle.value = String(s.settings.idleThresholdSecs);
   if (document.activeElement !== selFps) {
     const match = [...selFps.options].find((o) => Math.abs(Number(o.value) - s.settings.videoFps) < 0.001);
@@ -113,6 +124,31 @@ async function refreshApps() {
   if (current) ensureOption(current, true);
 }
 
+function say(text: string) {
+  msg.textContent = text;
+  historyMsg.textContent = text;
+}
+
+/// Run a backend command that returns the new status. An error means it couldn't be saved.
+async function act(command: string, args?: Record<string, unknown>): Promise<Status | null> {
+  try {
+    const next = await invoke<Status>(command, args);
+    render(next);
+    return next;
+  } catch (e) {
+    say(String(e));
+    return null;
+  }
+}
+
+async function reveal(path: string) {
+  try {
+    await revealItemInDir(path);
+  } catch {
+    say("That folder isn't there any more.");
+  }
+}
+
 async function saveSettings() {
   if (!status) return;
   const speed = Number(inSpeed.value) || status.settings.speed;
@@ -122,14 +158,8 @@ async function saveSettings() {
     videoFps: Number(selFps.value) || status.settings.videoFps,
     speed,
   };
-  let next: Status;
-  try {
-    next = await invoke<Status>("update_settings", { settings });
-  } catch (e) {
-    say(String(e)); // applied, but not saved for next launch
-    return;
-  }
-  render(next);
+  const next = await act("update_settings", { settings });
+  if (!next) return;
   // The backend raises speed if it would need more than one frame per second.
   if (next.settings.speed > speed + 0.001) {
     say(`Slowest at ${next.settings.videoFps} fps is ×${num(next.minSpeed)} (max 1 frame per second).`);
@@ -138,48 +168,97 @@ async function saveSettings() {
   }
 }
 
-function say(text: string) {
-  msg.textContent = text;
+// ---- History ----
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = ""): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  e.className = className;
+  e.textContent = text;
+  return e;
 }
 
-btnRun.onclick = async () => render(await invoke<Status>("toggle_running"));
-btnRec.onclick = async () => render(await invoke<Status>("set_recording", { recording: !status?.recording }));
-$("btn-close").onclick = () => getCurrentWindow().close();
+function sessionRow(s: SessionSummary): HTMLElement {
+  const row = el("li", s.current ? "session current" : "session");
+  const info = el("div", "info");
+  info.append(el("div", "when", dateFmt.format(new Date(s.lastActive * 1000))));
+  // Recordings from before history existed have no saved time.
+  const parts = [s.activeSecs > 0 ? fmt(s.activeSecs) : "time not saved"];
+  if (s.hasVideo) parts.push("video");
+  else if (s.frames > 0) parts.push(plural(s.frames, "frame"));
+  if (s.targetApp) parts.push(s.targetApp);
+  const detail = el("div", "detail", parts.join(" · "));
+  detail.title = detail.textContent ?? "";
+  info.append(detail);
+  row.append(info);
 
-$("btn-settings").onclick = async () => {
-  const open = settingsEl.hidden;
-  settingsEl.hidden = !open;
-  await getCurrentWindow().setSize(open ? EXPANDED : COMPACT);
-  if (open) refreshApps();
-};
-$("btn-refresh").onclick = refreshApps;
-selApp.onchange = async () => {
-  try {
-    render(await invoke<Status>("set_target_app", { app: selApp.value || null }));
-  } catch (e) {
-    say(String(e)); // applied, but not saved for next launch
+  if (s.dir) {
+    const dir = s.dir;
+    const open = el("button", "small", "Folder");
+    open.onclick = () => reveal(dir);
+    row.append(open);
   }
-};
+  if (s.current) {
+    row.append(el("span", "tag", "Current"));
+  } else {
+    const go = el("button", "small primary", "Continue");
+    go.onclick = async () => {
+      if (await act("continue_session", { id: s.id })) await showPanel(null);
+    };
+    row.append(go);
+  }
+  return row;
+}
+
+async function refreshHistory() {
+  try {
+    const sessions = await invoke<SessionSummary[]>("list_sessions");
+    sessionList.replaceChildren(...sessions.map(sessionRow));
+    if (!sessions.length) say("No sessions yet. Press ▶ and start drawing.");
+  } catch (e) {
+    say(String(e));
+  }
+}
+
+/// Show one panel under the timer, or none.
+async function showPanel(panel: HTMLElement | null) {
+  for (const p of [settingsEl, historyEl]) p.hidden = p !== panel;
+  say("");
+  await getCurrentWindow().setSize(panel ? EXPANDED : COMPACT);
+  if (panel === settingsEl) await refreshApps();
+  if (panel === historyEl) await refreshHistory();
+}
+
+// ---- Wiring ----
+
+btnRun.onclick = () => act("toggle_running");
+btnRec.onclick = () => act("set_recording", { recording: !status?.recording });
+$("btn-close").onclick = () => getCurrentWindow().close();
+$("btn-settings").onclick = () => showPanel(settingsEl.hidden ? settingsEl : null);
+$("btn-history").onclick = () => showPanel(historyEl.hidden ? historyEl : null);
+$("btn-refresh").onclick = refreshApps;
+selApp.onchange = () => act("set_target_app", { app: selApp.value || null });
 inIdle.onchange = saveSettings;
 selFps.onchange = saveSettings;
 inSpeed.onchange = saveSettings;
 
 $("btn-new").onclick = async () => {
-  render(await invoke<Status>("new_session"));
-  say("Started a new session.");
+  if (await act("new_session")) say("Started a new session. The last one is in your history.");
 };
-$("btn-export").onclick = async () => {
+btnExport.onclick = async () => {
   say("Exporting…");
+  btnExport.disabled = true;
   try {
-    const path = await invoke<string>("export_timelapse");
-    say("Saved timelapse.mp4");
-    await revealItemInDir(path);
+    const { path, undeleted } = await invoke<{ path: string; undeleted: number }>("export_timelapse");
+    say(undeleted ? `Saved timelapse.mp4. Couldn't delete ${plural(undeleted, "image")}.` : "Saved timelapse.mp4 and deleted the images.");
+    await reveal(path);
   } catch (e) {
     say(String(e));
+  } finally {
+    btnExport.disabled = false;
   }
 };
 $("btn-folder").onclick = async () => {
-  if (status?.sessionDir) await revealItemInDir(status.sessionDir);
+  if (status?.sessionDir) await reveal(status.sessionDir);
   else say("No frames yet. Turn on ● and start drawing.");
 };
 

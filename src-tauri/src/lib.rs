@@ -3,9 +3,11 @@ mod export;
 mod pacing;
 mod platform;
 mod prefs;
+mod sessions;
 mod tracker;
 
 use serde::{Deserialize, Serialize};
+use sessions::Record;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,6 +18,8 @@ use tracker::{classify, Activity, Inputs};
 const TICK: Duration = Duration::from_secs(1);
 /// Cap per-tick time so waking from sleep doesn't add a huge jump.
 const MAX_TICK_SECS: f64 = 2.0;
+/// Write the session to disk this often while time is counting (also on pause and quit).
+const AUTOSAVE_SECS: f64 = 10.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -55,15 +59,14 @@ impl Default for Settings {
     }
 }
 
+/// The open session. `record` is what gets saved; the rest is only for this run.
 #[derive(Default)]
 struct Session {
+    record: Record,
     running: bool,
-    recording: bool,
-    active_secs: f64,
-    frames: u32,
-    dir: Option<PathBuf>,
-    frame_size: Option<(u32, u32)>,
     since_last_frame: f64,
+    /// Active time counted since the record was last written.
+    unsaved_secs: f64,
     capturing: bool,
     last_error: Option<String>,
 }
@@ -73,9 +76,11 @@ struct Inner {
     target_app: Option<String>,
     activity: Activity,
     session: Session,
+    exporting: bool,
+    /// Images + videos: one folder per session.
     sessions_root: PathBuf,
-    /// Where the chosen app + settings are remembered between launches.
-    prefs_path: Option<PathBuf>,
+    /// settings.json and the session records.
+    data_dir: PathBuf,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -106,12 +111,12 @@ impl Inner {
         let s = &self.session;
         Status {
             activity: self.activity,
-            active_secs: s.active_secs as u64,
+            active_secs: s.record.active_secs as u64,
             running: s.running,
-            recording: s.recording,
-            frames: s.frames,
+            recording: s.record.recording,
+            frames: s.record.frames,
             target_app: self.target_app.clone(),
-            session_dir: s.dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
+            session_dir: self.session_dir().filter(|d| d.is_dir()).map(|d| d.to_string_lossy().into_owned()),
             last_error: s.last_error.clone(),
             settings: self.settings.clone(),
             frame_interval_secs: self.settings.frame_interval_secs(),
@@ -120,19 +125,72 @@ impl Inner {
         }
     }
 
-    fn save_prefs(&self) -> Result<(), String> {
-        let Some(path) = &self.prefs_path else { return Ok(()) };
-        prefs::save(path, &prefs::Prefs { target_app: self.target_app.clone(), settings: self.settings.clone() })
+    fn records_dir(&self) -> PathBuf {
+        self.data_dir.join("sessions")
     }
 
-    fn ensure_session_dir(&mut self) -> PathBuf {
-        self.session
-            .dir
-            .get_or_insert_with(|| {
-                let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-                self.sessions_root.join(stamp.to_string())
-            })
-            .clone()
+    /// Where this session's images go. `None` until it has counted any time.
+    fn session_dir(&self) -> Option<PathBuf> {
+        let id = &self.session.record.id;
+        (!id.is_empty()).then(|| self.sessions_root.join(id))
+    }
+
+    fn save_prefs(&self) -> Result<(), String> {
+        let id = &self.session.record.id;
+        let prefs = prefs::Prefs {
+            target_app: self.target_app.clone(),
+            settings: self.settings.clone(),
+            current_session: (!id.is_empty()).then(|| id.clone()),
+        };
+        prefs::save(&self.data_dir.join("settings.json"), &prefs)
+    }
+
+    fn save_session(&mut self) -> Result<(), String> {
+        self.session.unsaved_secs = 0.0;
+        if self.session.record.id.is_empty() {
+            return Ok(());
+        }
+        sessions::save(&self.records_dir(), &self.session.record)
+    }
+
+    /// Count `dt` seconds of drawing. The first ones give the session its id.
+    fn count_active(&mut self, dt: f64) {
+        let is_new = self.session.record.id.is_empty();
+        let record = &mut self.session.record;
+        if is_new {
+            record.id = sessions::new_id();
+        }
+        record.active_secs += dt;
+        record.last_active = chrono::Local::now().timestamp();
+        record.target_app.clone_from(&self.target_app);
+        self.session.unsaved_secs += dt;
+        let saved = if is_new {
+            self.save_session().and_then(|_| self.save_prefs())
+        } else if self.session.unsaved_secs >= AUTOSAVE_SECS {
+            self.save_session()
+        } else {
+            return;
+        };
+        if let Err(e) = saved {
+            self.session.last_error = Some(e);
+        }
+    }
+
+    /// The video for session `id` now contains every image up to `through`.
+    fn mark_exported(&mut self, id: &str, through: u32, fps: f64) -> Result<(), String> {
+        let mark = |r: &mut Record| {
+            r.exported_through = through;
+            r.exported_fps = Some(fps);
+        };
+        if self.session.record.id == id {
+            mark(&mut self.session.record);
+            return self.save_session();
+        }
+        // The user moved on to another session while this one was exporting.
+        let records = self.records_dir();
+        let mut record = sessions::load(&records, &self.sessions_root, id).ok_or("Session record not found.")?;
+        mark(&mut record);
+        sessions::save(&records, &record)
     }
 }
 
@@ -164,27 +222,34 @@ fn spawn_tracker(app: AppHandle, state: Shared) {
             g.activity = activity;
 
             if activity.counts() {
-                g.session.active_secs += dt;
-                if g.session.recording {
+                g.count_active(dt);
+                if g.session.record.recording {
                     g.session.since_last_frame += dt;
                     let due = pacing::take_frame(g.session.since_last_frame, g.settings.frame_interval_secs());
-                    if let (Some(rest), false, Some(pid)) = (due, g.session.capturing, pid) {
+                    if let (Some(rest), false, Some(pid), Some(dir)) = (due, g.session.capturing, pid, g.session_dir()) {
                         g.session.since_last_frame = rest;
                         g.session.capturing = true;
-                        let dir = g.ensure_session_dir();
-                        let index = g.session.frames + 1;
-                        let size = g.session.frame_size;
+                        let id = g.session.record.id.clone();
+                        let index = g.session.record.frames + 1;
+                        let size = g.session.record.frame_size;
                         let max_edge = g.settings.max_frame_edge;
                         let state = state.clone();
                         // Capture off the tracker thread so a slow grab never stalls the timer.
                         std::thread::spawn(move || {
                             let result = capture::capture_frame(pid, &dir, index, size, max_edge);
                             let mut g = state.lock().unwrap();
+                            if g.session.record.id != id {
+                                return; // switched session meanwhile; its record finds the image on load
+                            }
                             g.session.capturing = false;
                             match result {
                                 Ok(size) => {
-                                    g.session.frame_size = Some(size);
-                                    g.session.frames = index;
+                                    let (fps, speed) = (g.settings.video_fps, g.settings.speed);
+                                    let record = &mut g.session.record;
+                                    record.frame_size = Some(size);
+                                    record.frames = record.frames.max(index);
+                                    record.video_fps = Some(fps);
+                                    record.speed = Some(speed);
                                     g.session.last_error = None;
                                 }
                                 Err(e) => g.session.last_error = Some(e),
@@ -233,60 +298,150 @@ fn update_settings(state: State<AppState>, settings: Settings) -> Result<Status,
 
 /// Start or pause the timer.
 #[tauri::command]
-fn toggle_running(state: State<AppState>) -> Status {
+fn toggle_running(state: State<AppState>) -> Result<Status, String> {
     let mut g = state.0.lock().unwrap();
     g.session.running = !g.session.running;
-    g.status()
+    g.save_session()?;
+    Ok(g.status())
 }
 
 #[tauri::command]
-fn set_recording(state: State<AppState>, recording: bool) -> Status {
+fn set_recording(state: State<AppState>, recording: bool) -> Result<Status, String> {
     let mut g = state.0.lock().unwrap();
-    g.session.recording = recording;
-    g.status()
+    g.session.record.recording = recording;
+    g.save_session()?;
+    Ok(g.status())
 }
 
-/// Finish the current session and start fresh (frames stay on disk).
+/// Put the current session away in the history and start fresh.
 #[tauri::command]
-fn new_session(state: State<AppState>) -> Status {
+fn new_session(state: State<AppState>) -> Result<Status, String> {
     let mut g = state.0.lock().unwrap();
-    let recording = g.session.recording;
-    g.session = Session { recording, ..Default::default() };
-    g.status()
+    g.save_session()?; // don't drop it if it can't be saved
+    let recording = g.session.record.recording;
+    g.session = Session { record: Record { recording, ..Default::default() }, ..Default::default() };
+    g.save_prefs()?;
+    Ok(g.status())
 }
 
 #[tauri::command]
-async fn export_timelapse(state: State<'_, AppState>) -> Result<String, String> {
-    let (dir, fps) = {
-        let g = state.0.lock().unwrap();
-        (g.session.dir.clone().ok_or("No frames recorded in this session yet.")?, g.settings.video_fps)
+async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<sessions::Summary>, String> {
+    let (records, root, current) = {
+        let mut g = state.0.lock().unwrap();
+        g.save_session()?; // so the open session's row is up to date
+        (g.records_dir(), g.sessions_root.clone(), g.session.record.id.clone())
     };
-    tauri::async_runtime::spawn_blocking(move || export::export_mp4(&dir, fps))
-        .await
-        .map_err(|e| e.to_string())?
-        .map(|p| p.to_string_lossy().into_owned())
+    Ok(sessions::load_all(&records).iter().map(|r| sessions::summarize(r, &root, r.id == current)).collect())
+}
+
+/// Reopen a past session and start its timer where it left off.
+#[tauri::command]
+fn continue_session(state: State<AppState>, id: String) -> Result<Status, String> {
+    let mut g = state.0.lock().unwrap();
+    if g.session.record.id != id {
+        g.save_session()?;
+        let record = sessions::load(&g.records_dir(), &g.sessions_root, &id).ok_or("Couldn't open that session.")?;
+        if record.target_app.is_some() {
+            g.target_app.clone_from(&record.target_app);
+        }
+        // Keep the video's pace consistent with the part already recorded.
+        if let (Some(video_fps), Some(speed)) = (record.video_fps, record.speed) {
+            g.settings = Settings { video_fps, speed, ..g.settings.clone() }.sanitized();
+        }
+        g.session = Session { record, ..Default::default() };
+        g.save_prefs()?;
+    }
+    g.session.running = true;
+    Ok(g.status())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Exported {
+    path: String,
+    /// Images that are in the video but couldn't be deleted.
+    undeleted: usize,
+}
+
+/// Put the new images in the video, then delete them.
+#[tauri::command]
+async fn export_timelapse(state: State<'_, AppState>) -> Result<Exported, String> {
+    let shared = state.0.clone();
+    let (id, job) = {
+        let mut g = shared.lock().unwrap();
+        let dir = g.session_dir().ok_or("No frames recorded in this session yet.")?;
+        if g.exporting {
+            return Err("Already exporting.".into());
+        }
+        g.exporting = true;
+        let r = &g.session.record;
+        let job = export::Job {
+            dir,
+            fps: g.settings.video_fps,
+            exported_through: r.exported_through,
+            exported_fps: r.exported_fps,
+            through: r.frames,
+        };
+        (r.id.clone(), job)
+    };
+    let worker = shared.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let path = export::export_mp4(&job)?;
+        // Record what's in the video before deleting, so nothing is ever added twice.
+        worker.lock().unwrap().mark_exported(&id, job.through, job.fps)?;
+        let undeleted = export::delete_images(&job.dir, job.through);
+        Ok(Exported { path: path.to_string_lossy().into_owned(), undeleted })
+    })
+    .await;
+    shared.lock().unwrap().exporting = false;
+    result.map_err(|e| e.to_string())?
+}
+
+/// Where images/videos and settings/records live. `WORKLOL_HOME` moves both
+/// somewhere else, so a test run can't touch real sessions.
+fn locations(app: &tauri::App) -> (PathBuf, PathBuf) {
+    if let Some(home) = std::env::var_os("WORKLOL_HOME").map(PathBuf::from) {
+        return (home.join("Pictures"), home.join("data"));
+    }
+    let root = app
+        .path()
+        .picture_dir()
+        .or_else(|_| app.path().home_dir())
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("Worklol");
+    let data = app.path().app_config_dir().unwrap_or_else(|_| root.clone());
+    (root, data)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Two copies would both write to the open session, so a second launch just
+    // brings the first one forward.
+    if std::env::var_os("WORKLOL_HOME").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let root = app
-                .path()
-                .picture_dir()
-                .or_else(|_| app.path().home_dir())
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("Worklol");
-            let prefs_path = app.path().app_config_dir().ok().map(|d| d.join("settings.json"));
-            let prefs = prefs_path.as_deref().map(prefs::load).unwrap_or_default();
+            let (sessions_root, data_dir) = locations(app);
+            let records = data_dir.join("sessions");
+            sessions::import_folders(&records, &sessions_root);
+            let prefs = prefs::load(&data_dir.join("settings.json"));
+            let record = prefs.current_session.and_then(|id| sessions::load(&records, &sessions_root, &id));
             let shared: Shared = Arc::new(Mutex::new(Inner {
                 settings: prefs.settings,
                 target_app: prefs.target_app,
                 activity: Activity::Stopped,
-                session: Session::default(),
-                sessions_root: root,
-                prefs_path,
+                session: Session { record: record.unwrap_or_default(), ..Default::default() },
+                exporting: false,
+                sessions_root,
+                data_dir,
             }));
             app.manage(AppState(shared.clone()));
             if let Some(window) = app.get_webview_window("main") {
@@ -303,8 +458,17 @@ pub fn run() {
             toggle_running,
             set_recording,
             new_session,
+            list_sessions,
+            continue_session,
             export_timelapse
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Ok(mut g) = app.state::<AppState>().0.lock() {
+                    let _ = g.save_session();
+                }
+            }
+        });
 }
